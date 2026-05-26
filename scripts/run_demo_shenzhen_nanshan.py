@@ -7,7 +7,7 @@
 - 便于课堂演示“从数据到结论”的完整流程。
 
 运行示例：
-python run_demo_shenzhen_longgang.py --amap-key 你的Key
+python run_demo_shenzhen_nanshan.py --amap-key 你的Key
 """
 
 from __future__ import annotations
@@ -69,6 +69,7 @@ def main() -> None:
         output_dir=output_dir,
         disaster_lat=22.7200,
         disaster_lon=114.2478,
+        amap_key=args.amap_key,
     )
 
     print("\n=== 演示完成 ===")

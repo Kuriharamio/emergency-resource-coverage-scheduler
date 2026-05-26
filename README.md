@@ -20,7 +20,7 @@ crawler/
 │  ├─ map_visualization.py                 # 模块4：交互式地图可视化
 │  └─ resource_scheduling.py               # 模块5：应急资源调度模型
 ├─ scripts/                                # 演示脚本
-│  └─ run_demo_shenzhen_longgang.py
+│  └─ run_demo_shenzhen_nanshan.py
 ├─ docs/                                   # 文档模板
 │  ├─ micro_research_report_template.md
 │  └─ faq_troubleshooting.md
@@ -107,7 +107,7 @@ python src/resource_scheduling.py --city 深圳市 --district 南山区 --resour
 ### 5）完整串联演示
 
 ```bash
-python scripts/run_demo_shenzhen_longgang.py --amap-key $AMAP_KEY
+python scripts/run_demo_shenzhen_nanshan.py --amap-key $AMAP_KEY
 ```
 
 ## 数据合规提醒

@@ -13,6 +13,7 @@
 - 我们把“灾害点 + 资源点”看成图中的节点。
 - 节点之间的边权重是“直线距离”。
 - 用 Dijkstra 算法求最短路径（在这个简化模型里，通常是直接连线最短）。
+- 若提供 amap_key，会用高德驾车路径生成路线（仅用于地图绘制与展示）。
 """
 
 from __future__ import annotations
@@ -79,6 +80,73 @@ def geocode_address(address: str, amap_key: str) -> Tuple[float, float]:
     location = data["geocodes"][0]["location"]
     lon_text, lat_text = location.split(",")
     return float(lon_text), float(lat_text)
+
+
+def decode_amap_polyline(polyline_text: str) -> List[List[float]]:
+    """解析高德 polyline 为 folium 可用的 [lat, lon] 列表。"""
+    points: List[List[float]] = []
+    for pair in polyline_text.split(";"):
+        if not pair:
+            continue
+        lon_text, lat_text = pair.split(",")
+        points.append([float(lat_text), float(lon_text)])
+    return points
+
+
+def fetch_amap_driving_route(
+    origin_lon: float,
+    origin_lat: float,
+    dest_lon: float,
+    dest_lat: float,
+    amap_key: str,
+) -> Optional[dict]:
+    """获取高德驾车路径，返回距离/时间与路线点位。"""
+    if not amap_key:
+        return None
+
+    url = "https://restapi.amap.com/v3/direction/driving"
+    params = {
+        "key": amap_key,
+        "origin": f"{origin_lon},{origin_lat}",
+        "destination": f"{dest_lon},{dest_lat}",
+        "extensions": "base",
+        "strategy": "0",
+    }
+
+    try:
+        resp = requests.get(url, params=params, timeout=15)
+        resp.raise_for_status()
+    except requests.RequestException:
+        return None
+
+    data = resp.json()
+    if str(data.get("status")) != "1":
+        return None
+
+    route = data.get("route", {})
+    paths = route.get("paths") or []
+    if not paths:
+        return None
+
+    path = paths[0]
+    distance_m = int(path.get("distance", 0))
+    duration_s = int(path.get("duration", 0))
+    polyline_points: List[List[float]] = []
+
+    for step in path.get("steps", []) or []:
+        polyline_text = step.get("polyline", "")
+        if not polyline_text:
+            continue
+        polyline_points.extend(decode_amap_polyline(polyline_text))
+
+    if not polyline_points:
+        return None
+
+    return {
+        "distance_km": round(distance_m / 1000, 3) if distance_m else None,
+        "duration_min": round(duration_s / 60, 1) if duration_s else None,
+        "polyline": polyline_points,
+    }
 
 
 # -----------------------------
@@ -161,6 +229,7 @@ def schedule_resources(
     disaster_lat: Optional[float] = None,
     disaster_address: Optional[str] = None,
     amap_key: str = "",
+    use_route: bool = True,
 ) -> Dict[str, Path]:
     """
     执行调度流程，并输出：
@@ -281,20 +350,51 @@ def schedule_resources(
     ).add_to(fmap)
 
     # 资源点 + 路线（蓝色）
-    for item in dispatch_plan:
+    route_overlays: List[Optional[dict]] = []
+    if use_route and amap_key:
+        for item in dispatch_plan:
+            route_overlays.append(
+                fetch_amap_driving_route(
+                    origin_lon=float(item["经度"]),
+                    origin_lat=float(item["纬度"]),
+                    dest_lon=disaster_lon,
+                    dest_lat=disaster_lat,
+                    amap_key=amap_key,
+                )
+            )
+    else:
+        route_overlays = [None] * len(dispatch_plan)
+
+    for item, route_info in zip(dispatch_plan, route_overlays):
+        route_distance = route_info.get("distance_km") if route_info else None
+        route_duration = route_info.get("duration_min") if route_info else None
+
+        if route_distance is not None and route_duration is not None:
+            distance_text = f"行驶距离：{route_distance} km<br>"
+            duration_text = f"行驶时间：{route_duration} 分钟<br>"
+            distance_text += f"直线距离：{item['最短距离_km']} km<br>"
+        else:
+            distance_text = f"距离：{item['最短距离_km']} km<br>"
+            duration_text = f"预估时间：{item['预估时间_min']} 分钟<br>"
+
         folium.Marker(
             location=[item["纬度"], item["经度"]],
             popup=(
                 f"调度点：{item['资源名称']}<br>"
                 f"分配数量：{item['分配数量']}<br>"
-                f"距离：{item['最短距离_km']} km<br>"
-                f"预估时间：{item['预估时间_min']} 分钟"
+                f"{distance_text}"
+                f"{duration_text}"
             ),
             icon=folium.Icon(color="blue", icon="plus-sign"),
         ).add_to(fmap)
 
+        if route_info and route_info.get("polyline"):
+            route_locations = route_info["polyline"]
+        else:
+            route_locations = [[disaster_lat, disaster_lon], [item["纬度"], item["经度"]]]
+
         folium.PolyLine(
-            locations=[[disaster_lat, disaster_lon], [item["纬度"], item["经度"]]],
+            locations=route_locations,
             color="blue",
             weight=3,
             opacity=0.8,
@@ -322,7 +422,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     # 方式2：地址 + amap_key
     parser.add_argument("--disaster-address", default="", help="灾害点地址（可选）")
-    parser.add_argument("--amap-key", default="", help="地址解析模式需要高德Key")
+    parser.add_argument("--amap-key", default="", help="地址解析/路径规划需要高德Key")
+
+    parser.add_argument("--no-route", action="store_true", help="禁用路径规划，使用直线连接")
 
     parser.add_argument("--output-dir", default="output", help="输出目录，默认 output")
     return parser
@@ -342,6 +444,7 @@ def main() -> None:
         disaster_lat=args.disaster_lat,
         disaster_address=args.disaster_address or None,
         amap_key=args.amap_key,
+        use_route=not args.no_route,
     )
 
     print("调度完成，输出文件：")
